@@ -84,6 +84,7 @@ export default function TechnicalExplanationPage() {
   }
 
   // Manejo defensivo: Si no hay SHAP, dibujamos un gráfico de LIME para que no se vea vacío
+  const isRegression = data.task === "regression"
   const chartSourceData = data.shap && data.shap.length > 0 ? data.shap : (data.lime ?? []);
   const chartData = chartSourceData.map((item: any) => ({
     name: item.feature,
@@ -107,11 +108,9 @@ export default function TechnicalExplanationPage() {
               {/* Metrics */}
               <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
                  {/* Manejo seguro de índices: Si el backend solo manda 1 métrica, las demás muestran "N/A" */}
-                <MetricCard title={data.metrics?.[0]?.name ?? "Exactitud"} value={data.metrics?.[0]?.value ?? "N/A"} icon={Target} />
-                <MetricCard title={data.metrics?.[1]?.name ?? "Precisión"} value={data.metrics?.[1]?.value ?? "N/A"} icon={Activity} />
-                <MetricCard title={data.metrics?.[2]?.name ?? "Recall"} value={data.metrics?.[2]?.value ?? "N/A"} icon={TrendingUp} />
-                <MetricCard title={data.metrics?.[3]?.name ?? "Puntuación F1"} value={data.metrics?.[3]?.value ?? "N/A"} icon={Percent} />
-                <MetricCard title={data.metrics?.[4]?.name ?? "AUC-ROC"} value={data.metrics?.[4]?.value ?? "N/A"} icon={Activity} />
+                {(data.metrics ?? []).map((m: any, i: number) => (
+                  <MetricCard key={i} title={m.name} value={m.value} icon={i === 0 ? Target : Activity} />
+                ))}
               </div>
 
               {/* RAW Explanations */}
@@ -120,11 +119,11 @@ export default function TechnicalExplanationPage() {
                   <CardTitle>Explicación Directa (RAW)</CardTitle>
                 </CardHeader>
                 <CardContent>
-                  <Tabs defaultValue="lime"> {/* Cambiamos el default a lime porque es el que tenemos conectado */}
-                    <TabsList className="grid w-full grid-cols-3">
+                  <Tabs defaultValue={isRegression ? "shap" : "lime"}>
+                    <TabsList className={`grid w-full ${isRegression ? "grid-cols-2" : "grid-cols-3"}`}>
                       <TabsTrigger value="shap">SHAP</TabsTrigger>
                       <TabsTrigger value="lime">LIME</TabsTrigger>
-                      <TabsTrigger value="anchors">Anchors</TabsTrigger>
+                      {!isRegression && <TabsTrigger value="anchors">Anchors</TabsTrigger>}
                     </TabsList>
 
                     <TabsContent value="shap" className="space-y-4 mt-4">
@@ -157,7 +156,7 @@ export default function TechnicalExplanationPage() {
                       </div>
                     </TabsContent>
 
-                    <TabsContent value="anchors" className="space-y-4 mt-4">
+                    {!isRegression && <TabsContent value="anchors" className="space-y-4 mt-4">
                       <div className="space-y-2">
                         <h4 className="font-semibold text-sm">Explicaciones basadas en reglas</h4>
                         <div className="space-y-2">
@@ -169,7 +168,7 @@ export default function TechnicalExplanationPage() {
                           {(!data.anchors || data.anchors.length === 0) && <p className="text-sm text-muted-foreground">Datos Anchors no disponibles para este modelo.</p>}
                         </div>
                       </div>
-                    </TabsContent>
+                    </TabsContent>}
                   </Tabs>
                 </CardContent>
               </Card>
@@ -183,18 +182,26 @@ export default function TechnicalExplanationPage() {
                 <CardContent>
                   {chartData.length > 0 ? (
                     <ResponsiveContainer width="100%" height={300}>
-                      <BarChart data={chartData}>
-                        <CartesianGrid strokeDasharray="3 3" className="stroke-muted" />
-                        <XAxis dataKey="name" className="text-xs" />
-                        <YAxis className="text-xs" />
+                      <BarChart data={chartData} margin={{ top: 8, right: 8, bottom: 8, left: 0 }}>
+                        <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
+                        <XAxis
+                          dataKey="name"
+                          interval={0}
+                          angle={-25}
+                          textAnchor="end"
+                          height={70}
+                          tick={{ fontSize: 11, fill: "var(--muted-foreground)" }}
+                        />
+                        <YAxis tick={{ fontSize: 11, fill: "var(--muted-foreground)" }} />
                         <Tooltip
+                          formatter={(v: any) => Number(v).toFixed(3)}
                           contentStyle={{
-                            backgroundColor: "hsl(var(--card))",
-                            border: "1px solid hsl(var(--border))",
+                            backgroundColor: "var(--card)",
+                            border: "1px solid var(--border)",
                             borderRadius: "0.5rem",
                           }}
                         />
-                        <Bar dataKey="value" fill="hsl(var(--primary))" radius={[4, 4, 0, 0]} />
+                        <Bar dataKey="value" fill="var(--primary)" radius={[4, 4, 0, 0]} />
                       </BarChart>
                     </ResponsiveContainer>
                   ) : (

@@ -82,7 +82,7 @@ export default function HomePage() {
         <div style={{ display: "flex", gap: "10px", flexWrap: "wrap", marginTop: "40px" }}>
           {[
             { icon: <Table2 size={14} />, label: "Datos tabulares" },
-            { icon: <GitBranch size={14} />, label: "Modelos de clasificación" },
+            { icon: <GitBranch size={14} />, label: "Clasificación binaria y multiclase" },
             { icon: <BarChart3 size={14} />, label: "Modelos de regresión" },
             { icon: <Sparkles size={14} />, label: "SHAP · LIME · Anchor" },
           ].map(({ icon, label }) => (

@@ -6,6 +6,8 @@ y prepara los datos de fondo para los explicadores XAI.
 from __future__ import annotations
 
 import joblib
+import json
+import os
 from pathlib import Path
 from typing import Any, List, Optional, Union
 
@@ -141,6 +143,12 @@ class AgnosticModelExplainer:
 
         self.classes_ = [0, 1]  
         self.model = self  
+        self.task = self._detect_task()
+
+        if self.task == "regression":
+            self.classes_ = []
+            logger.info("Modelo de regresión detectado (salida numérica continua).")
+            return
 
         try:
             # Hacemos una predicción "fantasma" con la primera fila de datos
@@ -155,6 +163,23 @@ class AgnosticModelExplainer:
         except Exception as e:
             logger.warning(f"No se pudo inferir clases: {e}. Usando fallback.")
             self.classes_ = [0, 1, 2]
+
+    def _detect_task(self) -> str:
+        """'regression' o 'classification', según metadata o forma de la salida ONNX."""
+        meta_path = os.path.splitext(self.model_path)[0] + ".metadata.json"
+        try:
+            with open(meta_path, encoding="utf-8") as f:
+                task = json.load(f).get("task")
+            if task in ("regression", "classification"):
+                return task
+        except Exception:
+            pass
+        # Sin metadata: un clasificador ONNX expone (etiqueta, probabilidades); un regresor, una sola salida.
+        return "regression" if len(self.session.get_outputs()) == 1 else "classification"
+
+    def predict_value(self, X: Any) -> np.ndarray:
+        """Predicción numérica (regresión) como vector 1D de floats."""
+        return np.asarray(self.predict_fn(X), dtype=float).reshape(-1)
 
     def predict_fn(self, X: Any) -> np.ndarray:
         # 1. Forzamos a que sea un DataFrame para no perder los tipos de datos originales

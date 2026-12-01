@@ -140,7 +140,7 @@ export async function uploadModel(files: File[]) {
   return await res.json();
 }
 
-export async function convertModel(): Promise<{ status: string; classes_detected: string[]; n_classes: number }> {
+export async function convertModel(): Promise<{ status: string; task?: "classification" | "regression"; classes_detected: string[]; n_classes: number }> {
   const jobId = localStorage.getItem("jobId");
   const res = await fetch(`${API_BASE_URL}/job/${jobId}/convert`, {
     method: "POST",
@@ -153,6 +153,22 @@ export async function convertModel(): Promise<{ status: string; classes_detected
   return await res.json();
 }
 
+export async function setTarget(targetName: string, unit: string) {
+  const jobId = localStorage.getItem("jobId");
+  const res = await fetch(`${API_BASE_URL}/job/${jobId}/labels`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "ngrok-skip-browser-warning": "true",
+    },
+    body: JSON.stringify({ targetName, unit }),
+  });
+  if (!res.ok) {
+    const err = await res.json();
+    throw new Error(err.detail || "Error al guardar la variable objetivo");
+  }
+  return await res.json();
+}
 export async function setLabels(labelMap: Record<string, string>) {
   const jobId = localStorage.getItem("jobId");
   const res = await fetch(`${API_BASE_URL}/job/${jobId}/labels`, {

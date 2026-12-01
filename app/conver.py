@@ -76,7 +76,10 @@ def _build_initial_types(model, df: pd.DataFrame) -> list:
 
 def _convert_sklearn(model, initial_types: list, output_path: str) -> None:
     from skl2onnx import convert_sklearn
-    onnx_model = convert_sklearn(model, initial_types=initial_types, options={"zipmap": False})
+    from sklearn.base import is_classifier
+    # 'zipmap' solo existe en clasificadores; un regresor lo rechaza.
+    options = {"zipmap": False} if is_classifier(_final_estimator(model)) else None
+    onnx_model = convert_sklearn(model, initial_types=initial_types, options=options)
     with open(output_path, "wb") as f:
         f.write(onnx_model.SerializeToString())
     print(f"¡Conversión exitosa (sklearn)! ONNX guardado en: {output_path}")
@@ -138,8 +141,45 @@ def _convert_lgb_booster(model, n_features: int, output_path: str) -> None:
 
 # ── Extracción de metadatos ───────────────────────────────────────────────────
 
+def _final_estimator(model):
+    try:
+        from sklearn.pipeline import Pipeline
+        if isinstance(model, Pipeline):
+            return model.steps[-1][1]
+    except ImportError:
+        pass
+    return model
+
+
+def _is_regression(model) -> bool:
+    """True si el estimador final del modelo predice un valor continuo."""
+    est = _final_estimator(model)
+    try:
+        import lightgbm as lgb
+        if isinstance(est, lgb.LGBMRegressor):
+            return True
+        if isinstance(est, lgb.Booster):
+            objective = str(est.dump_model().get("objective", ""))
+            return objective.split(" ")[0] in (
+                "regression", "regression_l1", "regression_l2", "huber", "fair",
+                "poisson", "quantile", "mape", "gamma", "tweedie", "l1", "l2", "mse", "rmse",
+            )
+    except ImportError:
+        pass
+    try:
+        from sklearn.base import is_regressor
+        if is_regressor(est):
+            return True
+    except Exception:
+        pass
+    return getattr(est, "_estimator_type", None) == "regressor"
+
+
 def _extract_metadata(model, framework: str) -> dict:
     """Extrae task, n_classes y classes del modelo."""
+    if _is_regression(model):
+        return {"task": "regression", "n_classes": 0, "classes": []}
+
     if hasattr(model, "classes_"):
         classes = [c.item() if hasattr(c, "item") else c for c in model.classes_]
         return {"task": "classification", "n_classes": len(classes), "classes": classes}
@@ -203,7 +243,10 @@ def convertir_modelo(ruta_entrada: str, ruta_salida: str, ruta_dataset: str) -> 
     metadata_path = os.path.splitext(ruta_salida)[0] + ".metadata.json"
     with open(metadata_path, "w") as f:
         json.dump(metadata, f, indent=2)
-    print(f"[+] Metadatos: {metadata.get('n_classes', '?')} clases → {metadata.get('classes', [])}")
+    if metadata.get("task") == "regression":
+        print("[+] Metadatos: modelo de regresión (valor continuo)")
+    else:
+        print(f"[+] Metadatos: {metadata.get('n_classes', '?')} clases → {metadata.get('classes', [])}")
     print(f"[+] Metadata guardada en: {metadata_path}")
 
 

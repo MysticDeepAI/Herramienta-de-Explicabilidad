@@ -259,12 +259,15 @@ async def convert_model(job_id: str):
     if model_path.endswith(".onnx"):
         meta_path = os.path.splitext(model_path)[0] + ".metadata.json"
         classes_detected: List[str] = []
+        task = "classification"
         if os.path.exists(meta_path):
             with open(meta_path) as f:
                 meta = json.load(f)
             classes_detected = [str(c) for c in meta.get("classes", [])]
+            task = meta.get("task", "classification")
         job["detected_classes"] = classes_detected
-        return {"status": "ready", "classes_detected": classes_detected, "n_classes": len(classes_detected)}
+        job["task"] = task
+        return {"status": "ready", "task": task, "classes_detected": classes_detected, "n_classes": len(classes_detected)}
 
     model_stem = os.path.splitext(os.path.basename(model_path))[0]
     onnx_path = os.path.join(os.path.dirname(model_path), f"{model_stem}_agnostico.onnx")
@@ -277,22 +280,34 @@ async def convert_model(job_id: str):
 
     meta_path = os.path.splitext(onnx_path)[0] + ".metadata.json"
     classes_detected = []
+    task = "classification"
     if os.path.exists(meta_path):
         with open(meta_path) as f:
             meta = json.load(f)
         classes_detected = [str(c) for c in meta.get("classes", [])]
+        task = meta.get("task", "classification")
 
     job["model_path"] = onnx_path
     job["detected_classes"] = classes_detected
-    logger.info("Conversión exitosa. Listo para explicar.")
+    job["task"] = task
+    logger.info("Conversión exitosa (%s). Listo para explicar.", task)
 
-    return {"status": "ready", "classes_detected": classes_detected, "n_classes": len(classes_detected)}
+    return {"status": "ready", "task": task, "classes_detected": classes_detected, "n_classes": len(classes_detected)}
 
 
 @app.post("/api/job/{job_id}/labels")
 async def set_labels(job_id: str, payload: dict):
     """Guarda el mapeo clase → nombre legible para el job."""
     job = _get_job(job_id)
+
+    if job.get("task") == "regression":
+        job["target_name"] = str(payload.get("targetName") or "").strip() or "Valor estimado"
+        job["unit"] = str(payload.get("unit") or "").strip()
+        job["explanation_engine"] = None
+        job["last_instance"] = None
+        job["last_result"] = None
+        return {"jobId": job_id, "targetName": job["target_name"], "unit": job["unit"], "status": "saved"}
+
     label_map = payload.get("labelMap", {})
     if not label_map:
         raise HTTPException(status_code=400, detail="labelMap no puede estar vacío.")
@@ -334,6 +349,17 @@ def _get_or_create_engine(job: dict, features: List[str]) -> ExplanationEngine:
     else:
         logger.info("Usando motor nativo")
         me = ModelExplainer(pipeline_path=model_path, background_data=bg_data)
+
+    if job.get("task") == "regression":
+        engine = ExplanationEngine(
+            model_explainer=me,
+            target_name=job.get("target_name") or "Valor estimado",
+            label_map={},
+            mode="regression",
+            unit=job.get("unit", ""),
+        )
+        job["explanation_engine"] = engine
+        return engine
 
     # Prioridad: label_map del usuario → classes del modelo → fallback genérico
     stored_label_map = job.get("label_map")
@@ -424,6 +450,11 @@ async def explain(payload: dict):
             "method_used": result["method_used"],
             "natural": natural_text,
             "technical": technical,
+            "task": result.get("task", "classification"),
+            "predicted_value": result.get("predicted_value"),
+            "base_value": result.get("base_value"),
+            "target_name": result.get("target_name"),
+            "unit": result.get("unit"),
         }
 
         # ─── LIMPIEZA DE MEMORIA FORZADA PARA RENDER ───
@@ -436,7 +467,81 @@ async def explain(payload: dict):
         logger.error("Error en explain: %s", e, exc_info=True)
         raise HTTPException(status_code=500, detail="Error procesando la explicación. Por favor intente más tarde.")
 
+def _fmt_num(v) -> str:
+    try:
+        return f"{float(v):,.2f}"
+    except (TypeError, ValueError):
+        return str(v)
+
+
+def _signed_features(result: dict) -> list[tuple[str, str, float]]:
+    """(nombre, valor, contribución con signo) desde SHAP o, si falta, LIME."""
+    exps = result.get("explanations", {})
+    if "shap" in exps:
+        return [(f.get("name", ""), str(f.get("value", "")), float(f.get("shap_value", 0)))
+                for f in exps["shap"].get("features", [])]
+    if "lime" in exps:
+        return [(f.get("name", ""), str(f.get("value", "")), float(f.get("lime_weight", 0)))
+                for f in exps["lime"].get("features", [])]
+    return []
+
+
+def _build_regression_narrative(result: dict, profile: str) -> str:
+    target = result.get("target_name") or "el valor"
+    unit = result.get("unit") or ""
+    value = float(result.get("predicted_value", 0))
+    base = result.get("base_value")
+    method = str(result.get("method_used", "shap")).upper()
+
+    def with_unit(v) -> str:
+        return f"{_fmt_num(v)} {unit}".strip()
+
+    feats = _signed_features(result)
+    ups = sorted([f for f in feats if f[2] > 0], key=lambda f: -f[2])[:3]
+    downs = sorted([f for f in feats if f[2] < 0], key=lambda f: f[2])[:3]
+
+    def listing(items, technical: bool) -> str:
+        if not items:
+            return "ninguna de forma notable"
+        if technical:
+            return ", ".join(f"'{n}' = {v} ({c:+.2f})" for n, v, c in items)
+        return ", ".join(f"'{n}' (valor {v})" for n, v, _ in items)
+
+    est = with_unit(value)
+    base_txt = with_unit(base) if base is not None else None
+
+    if profile == "data-scientist":
+        head = f"El modelo estimó {target} = {est}"
+        if base_txt:
+            head += f". El valor base (promedio del conjunto de referencia) es {base_txt}; la diferencia de {value - float(base):+.2f} se reparte entre las variables"
+        return (
+            f"{head} (Método: {method}).\n\n"
+            f"Variables que más elevan la estimación: {listing(ups, True)}. "
+            f"Variables que más la reducen: {listing(downs, True)}. "
+            f"Se recomienda contrastar con la otra pestaña de explicación para confirmar la estabilidad."
+        )
+
+    if profile == "domain-expert":
+        ref = f", frente a un promedio de referencia de {base_txt}" if base_txt else ""
+        return (
+            f"El modelo estima {target} en {est}{ref}.\n\n"
+            f"Los factores que más elevan esta estimación son {listing(ups, False)}; "
+            f"los que más la reducen, {listing(downs, False)}. "
+            f"Desde la perspectiva del dominio, evalúe si estos efectos coinciden con lo esperado en su área."
+        )
+
+    return (
+        f"El sistema estima {target} en aproximadamente {est}.\n\n"
+        f"Lo que más empuja el valor hacia arriba es: {listing(ups, False)}. "
+        f"Lo que más lo baja es: {listing(downs, False)}. "
+        f"En términos sencillos: si esos factores fueran distintos, la estimación cambiaría."
+    )
+
+
 def _build_narrative(result: dict, profile: str) -> str:
+    if result.get("task") == "regression":
+        return _build_regression_narrative(result, profile)
+
     pred = result.get("prediction", "?")
     label = result.get("label", pred)
     conf = result.get("confidence", 0)
@@ -528,11 +633,26 @@ def _format_technical_for_frontend(result: dict) -> dict:
     confidence = result.get("confidence", 0)
     metrics_data = result.get("metrics")
 
+    if result.get("task") == "regression":
+        unit = result.get("unit") or ""
+        metrics_list = [{
+            "name": result.get("target_name") or "Valor estimado",
+            "value": f"{_fmt_num(result.get('predicted_value'))} {unit}".strip(),
+        }]
+        if result.get("base_value") is not None:
+            metrics_list.append({
+                "name": "Valor base (promedio)",
+                "value": f"{_fmt_num(result['base_value'])} {unit}".strip(),
+            })
+    else:
+        metrics_list = [{"name": "Confianza", "value": f"{confidence:.2f}%"}]
+
     technical: dict = {
+        "task": result.get("task", "classification"),
         "lime": [],
         "shap": [],
         "anchors": [],
-        "metrics": [{"name": "Confianza", "value": f"{confidence:.2f}%"}],
+        "metrics": metrics_list,
     }
 
     # ── 1. Llenar TODOS los métodos disponibles al mismo tiempo ──

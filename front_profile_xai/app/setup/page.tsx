@@ -180,6 +180,7 @@ export default function SetupPage() {
       setStatusMsg("Convirtiendo modelo...")
       const result = await convertModel()
       localStorage.setItem("classes_detected", JSON.stringify(result.classes_detected))
+      localStorage.setItem("task", result.task ?? "classification")
       router.push("/setup/labels")
     } catch (error) {
       console.error(error)

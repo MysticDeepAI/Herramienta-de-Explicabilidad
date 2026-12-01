@@ -40,6 +40,7 @@ class ExplanationEngine:
         target_name: str,
         label_map: Dict[int, str],
         mode: str = "classification",
+        unit: str = "",
     ):
 # Ahora aceptamos tanto el motor nativo como el agnóstico
         if not isinstance(model_explainer, (ModelExplainer, AgnosticModelExplainer)):
@@ -49,6 +50,8 @@ class ExplanationEngine:
         self.target = target_name
         self.label_map = label_map
         self.mode = mode
+        self.unit = unit
+        self.is_regression = mode == "regression"
 
         self._setup_model()
         self._setup_anchor()
@@ -62,7 +65,7 @@ class ExplanationEngine:
     def _setup_model(self) -> None:
         df = self.me.X_background.copy()
         self.feature_names = list(df.columns)
-        self.class_names = list(self.me.model.classes_)
+        self.class_names = [] if self.is_regression else list(self.me.model.classes_)
 
         self.cat_feats = [
             i for i, col in enumerate(self.feature_names)
@@ -84,6 +87,10 @@ class ExplanationEngine:
         self.preproc = self.me.preprocessor if hasattr(self.me, "preprocessor") else None
 
     def _setup_anchor(self) -> None:
+        if self.is_regression:
+            # Anchor genera reglas que "anclan" una clase: no aplica a un valor continuo.
+            self.anchor_explainer = None
+            return
         # No encoder_fn: Anchor defaults to identity, so classifier_fn receives
         # the integer-coded array directly. _lime_predict_fn handles the
         # decoding (codes → original strings) before calling the sklearn Pipeline.
@@ -103,7 +110,7 @@ class ExplanationEngine:
             categorical_features=self.cat_feats,
             categorical_names=self.cat_names,
             discretize_continuous=False,
-            class_names=self.class_names,
+            class_names=None if self.is_regression else self.class_names,
             mode=self.mode,
         )
 
@@ -113,6 +120,8 @@ class ExplanationEngine:
                 mapping = {i: cat for i, cat in enumerate(self.cat_names[idx])}
                 col = self.feature_names[idx]
                 df_codes[col] = df_codes[col].astype(int).map(mapping)
+            if self.is_regression:
+                return self.me.predict_value(df_codes)
             return self.me.predict_proba(df_codes)
 
         self._lime_predict_fn = decoder_fn
@@ -122,7 +131,7 @@ class ExplanationEngine:
         self.shap_explainer = shap.KernelExplainer(
             model=self._lime_predict_fn,
             data=bg,
-            link="logit",
+            link="identity" if self.is_regression else "logit",
             nsamples=15,
         )
 
@@ -200,15 +209,29 @@ class ExplanationEngine:
 
     def lime(self, instance) -> str:
         x = self._to_code_array(instance)
-        exp = self.lime_explainer.explain_instance(
-            x, self._lime_predict_fn,
-            num_features=len(self.feature_names), labels=[1],
-        )
-        lime_list = exp.as_list(label=1)
-        conds, weights = zip(*lime_list)
+
+        if self.is_regression:
+            exp = self.lime_explainer.explain_instance(
+                x, self._lime_predict_fn, num_features=len(self.feature_names),
+            )
+            conds, weights = zip(*exp.as_list())
+            value = float(self._lime_predict_fn(np.array([x]))[0])
+            return self._generate_explanation(
+                instance=str(x), predicted_class=None, probability=None,
+                predicted_value=value, feature_names=self.feature_names,
+                feature_values=x.tolist(), method="lime",
+                lime_conditions=list(conds), lime_weights=list(weights),
+            )
 
         proba = self._lime_predict_fn(np.array([x]))[0]
-        idx_pred = np.argmax(proba)
+        idx_pred = int(np.argmax(proba))
+        exp = self.lime_explainer.explain_instance(
+            x, self._lime_predict_fn,
+            num_features=len(self.feature_names), labels=[idx_pred],
+        )
+        lime_list = exp.as_list(label=idx_pred)
+        conds, weights = zip(*lime_list)
+
         predicted_class = self.class_names[idx_pred]
         probability = float(proba[idx_pred])
 
@@ -223,6 +246,17 @@ class ExplanationEngine:
         x = self._to_code_array(instance)
         shap_vals = self.shap_explainer(x)
         shap_arr, base_arr = shap_vals.values, shap_vals.base_values
+
+        if self.is_regression:
+            value = float(self._lime_predict_fn(np.array([x]))[0])
+            vals = np.asarray(shap_arr, dtype=float).reshape(-1).tolist()
+            base_val = float(np.ravel(base_arr)[0])
+            return self._generate_explanation(
+                instance=str(x), predicted_class=None, probability=None,
+                predicted_value=value, feature_names=self.feature_names,
+                feature_values=x.tolist(), method="shap",
+                shap_values=vals, base_values=[base_val] * len(self.feature_names),
+            )
 
         proba = self._lime_predict_fn(np.array([x]))[0]
         idx = int(np.argmax(proba)) if output_index is None else output_index
@@ -251,6 +285,9 @@ class ExplanationEngine:
         Calcula Infidelity, Local Lipschitz y Effective Complexity para los
         tres explicadores. Devuelve (resultados, mejor_método).
         """
+        if self.is_regression:
+            return self._evaluate_metrics_regression(instance, eps, sigma, n_lip)
+
         rng = np.random.default_rng(0)
         x = self._to_code_array(instance)
         baseline = np.mean(self.train_data, axis=0)
@@ -320,6 +357,9 @@ class ExplanationEngine:
         Devuelve todos los resultados exitosos para que el frontend pueda mostrar
         las tres pestañas simultáneamente.
         """
+        if self.is_regression:
+            return self._explain_instance_regression(instance, evaluate_metrics)
+
         x = self._to_code_array(instance)
         proba = self._lime_predict_fn(np.array([x]))[0]
         idx_pred = np.argmax(proba)
@@ -377,6 +417,96 @@ class ExplanationEngine:
         }
 
     # ────────────────────────────────────────────────────────────────────
+    # Regresión
+    # ────────────────────────────────────────────────────────────────────
+
+    def _format_value(self, value: float) -> str:
+        text = f"{value:,.2f}"
+        return f"{text} {self.unit}".strip() if self.unit else text
+
+    def _explain_instance_regression(self, instance, evaluate_metrics: bool) -> dict:
+        import logging
+        log = logging.getLogger(__name__)
+        x = self._to_code_array(instance)
+        value = float(self._lime_predict_fn(np.array([x]))[0])
+        explanations = {}
+
+        try:
+            explanations["lime"] = json.loads(self.lime(instance))
+        except Exception as e:
+            log.warning(f"Error aislando LIME (regresión): {e}")
+
+        try:
+            parsed = json.loads(self.shap_explain(instance))
+            vals = [f.get("shap_value", 0) for f in parsed.get("features", [])]
+            if not any(isinstance(v, float) and math.isnan(v) for v in vals):
+                explanations["shap"] = parsed
+            else:
+                log.warning("SHAP generó NaNs. Omitiendo del paquete.")
+        except Exception as e:
+            log.warning(f"Error en SHAP (regresión): {e}. Omitiendo del paquete.")
+
+        primary = "shap" if "shap" in explanations else "lime"
+        if "shap" in explanations and explanations["shap"].get("features"):
+            base_value = float(explanations["shap"]["features"][0]["base_value"])
+        else:
+            base_value = float(np.mean(self._lime_predict_fn(self.train_data)))
+
+        return {
+            "task": "regression",
+            "method_used": primary,
+            "prediction": f"{value:.4f}",
+            "predicted_value": value,
+            "base_value": base_value,
+            "label": self._format_value(value),
+            "confidence": None,
+            "target_name": self.target,
+            "unit": self.unit,
+            "explanations": explanations,
+            "metrics": self.evaluate_metrics(instance)[0] if evaluate_metrics else None,
+        }
+
+    def _evaluate_metrics_regression(
+        self, instance, eps: float = 1e-2, sigma: float = 0.1, n_lip: int = 10,
+    ) -> Tuple[Dict[str, Dict[str, float]], str]:
+        """Infidelity, Lipschitz y Effective Complexity para SHAP y LIME (Anchor no aplica)."""
+        rng = np.random.default_rng(0)
+        x = self._to_code_array(instance)
+        baseline = np.mean(self.train_data, axis=0)
+        f = lambda z: float(self._lime_predict_fn(z.reshape(1, -1))[0])
+        f_prob = lambda T: np.asarray(self._lime_predict_fn(np.asarray(T)), dtype=float)
+        f0 = f(x)
+
+        shap_vals = np.asarray(self.shap_explainer.shap_values(x)).reshape(-1)
+        lime_exp = self.lime_explainer.explain_instance(
+            x, self._lime_predict_fn, num_features=len(self.feature_names),
+        )
+        lime_vals = np.zeros(len(self.feature_names))
+        for cond, w in lime_exp.as_list():
+            feat = self._extract_feature_name(cond)
+            if feat in self.feature_names:
+                lime_vals[self.feature_names.index(feat)] = w
+
+        results = {}
+        for method, a in {"shap": shap_vals, "lime": lime_vals}.items():
+            results[method] = {
+                "infidelity": self._infidelity_factorial(x, a, baseline, f_prob, M=5, rng=rng),
+                "lipschitz": self._lipschitz(x, a, method, None, sigma, n_lip, rng),
+                "effective_complexity": self._effective_complexity(
+                    x, a, baseline, f, f0, eps * max(1.0, abs(f0))
+                ),
+                "class": None,
+            }
+
+        keys = ["infidelity", "lipschitz", "effective_complexity"]
+        norm = {}
+        for k in keys:
+            arr = np.array([results[m][k] for m in results])
+            norm[k] = (arr - arr.min()) / (arr.max() - arr.min() + 1e-12)
+        scores = {m: float(sum(norm[k][i] for k in keys)) for i, m in enumerate(results)}
+        return results, min(scores, key=scores.get)
+
+    # ────────────────────────────────────────────────────────────────────
     # Helpers internos
     # ────────────────────────────────────────────────────────────────────
 
@@ -427,14 +557,21 @@ class ExplanationEngine:
             x_p = x + rng.normal(0, sigma, size=x.shape)
             if method == "shap":
                 sv = self.shap_explainer.shap_values(x_p)
-                a_p = np.asarray(sv[:, cls])
+                a_p = np.asarray(sv).reshape(-1) if cls is None else np.asarray(sv[:, cls])
             elif method == "lime":
-                exp_p = self.lime_explainer.explain_instance(
-                    x_p, self._lime_predict_fn,
-                    num_features=len(self.feature_names), labels=[cls],
-                )
+                if cls is None:
+                    exp_p = self.lime_explainer.explain_instance(
+                        x_p, self._lime_predict_fn, num_features=len(self.feature_names),
+                    )
+                    lime_items = exp_p.as_list()
+                else:
+                    exp_p = self.lime_explainer.explain_instance(
+                        x_p, self._lime_predict_fn,
+                        num_features=len(self.feature_names), labels=[cls],
+                    )
+                    lime_items = exp_p.as_list(label=cls)
                 a_p = np.zeros(len(self.feature_names))
-                for cond, w in exp_p.as_list(label=cls):
+                for cond, w in lime_items:
                     feat = self._extract_feature_name(cond)
                     if feat in self.feature_names:
                         a_p[self.feature_names.index(feat)] = w
@@ -465,17 +602,23 @@ class ExplanationEngine:
 
     def _generate_explanation(
         self, instance, predicted_class, probability, feature_names, feature_values,
-        *, method, shap_values=None, base_values=None,
+        *, method, predicted_value=None, shap_values=None, base_values=None,
         lime_weights=None, lime_conditions=None,
         anchor_conditions=None, anchor_precision=None, anchor_coverage=None,
     ) -> str:
-        exp: Dict[str, Any] = {
-                    "model_output": {
-                        "predicted_class": predicted_class,
-                        "probability": probability,
-                        "label": self.label_map.get(str(predicted_class), str(predicted_class)),
-                    }
-                }
+        if predicted_value is not None:
+            model_output = {
+                "predicted_value": predicted_value,
+                "label": self._format_value(predicted_value),
+                "target": self.target,
+            }
+        else:
+            model_output = {
+                "predicted_class": predicted_class,
+                "probability": probability,
+                "label": self.label_map.get(str(predicted_class), str(predicted_class)),
+            }
+        exp: Dict[str, Any] = {"model_output": model_output}
 
         if method in ("shap", "lime"):
             feats = []

@@ -293,7 +293,15 @@ class RAGEngine:
         usando contexto recuperado de Vertex AI RAG Engine
         y generación con LangChain + Gemini.
         """
-        label_instruction = _build_label_instruction(label_map)
+        label_instruction = _build_label_instruction(label_map) or ""
+        if explanation_data.get("task") == "regression":
+            label_instruction += (
+                "NOTE: this is a REGRESSION model. The prediction is a continuous numeric value of "
+                f"'{explanation_data.get('target_name', 'the target')}' "
+                f"({explanation_data.get('unit') or 'no unit'}), not a class. Explain how each feature "
+                "raises (positive contribution) or lowers (negative) the estimate relative to base_value. "
+                "Do not mention classes, probabilities or confidence.\n\n"
+            )
         explanation_str = label_instruction + json.dumps(explanation_data, indent=2, ensure_ascii=False)
 
         # Recuperar contexto del corpus
