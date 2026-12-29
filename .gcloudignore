@@ -1,0 +1,9 @@
+.git
+.claude
+.reanimate
+videos
+feedback_reports
+**/node_modules
+**/.next
+**/__pycache__
+**/.env*
