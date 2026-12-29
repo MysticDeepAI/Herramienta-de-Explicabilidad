@@ -15,6 +15,7 @@ import json
 import logging
 import os
 import tempfile
+import time
 from typing import Dict, List, Optional
 
 import vertexai
@@ -31,6 +32,8 @@ from langchain_core.messages import HumanMessage, AIMessage
 from app.config import settings
 
 logger = logging.getLogger(__name__)
+
+_UPLOAD_ATTEMPTS = 3
 
 # ── Prompts por perfil ───────────────────────────────────────────────────
 
@@ -164,6 +167,9 @@ class RAGEngine:
         self.corpus = None
         self.corpus_name: Optional[str] = None
 
+        # Archivos de ESTA sesión dentro del corpus compartido: ruta → rag_file_id.
+        # La búsqueda se limita a ellos para no mezclar documentos entre sesiones.
+        self.files: Dict[str, str] = {}
 
     # ────────────────────────────────────────────────────────────────────
     # 1. CORPUS — Creación (Vertex AI RAG Engine se encarga de la DB)
@@ -207,39 +213,48 @@ class RAGEngine:
     # 2. INGESTA — Subir archivos (Vertex AI hace chunking + embedding)
     # ────────────────────────────────────────────────────────────────────
 
-    def ingest(self, file_paths: List[str]) -> int:
+    def ingest(self, file_paths: List[str]) -> List[str]:
         """
         Sube archivos al corpus de Vertex AI RAG Engine.
         Google se encarga del chunking, embedding e indexación.
-        Retorna la cantidad de archivos procesados.
+        Reintenta los fallos y retorna los nombres de los archivos que no se
+        pudieron subir (lista vacía si todo salió bien).
         """
         self._ensure_corpus()
 
-        count = 0
+        transformation_config = rag.TransformationConfig(
+            chunking_config=rag.ChunkingConfig(
+                chunk_size=settings.RAG_CHUNK_SIZE,
+                chunk_overlap=settings.RAG_CHUNK_OVERLAP,
+            ),
+        )
+
+        failed: List[str] = []
         for path in file_paths:
-            try:
-                # Configuración de chunking
-                chunk_config = rag.ChunkingConfig(
-                    chunk_size=settings.RAG_CHUNK_SIZE,
-                    chunk_overlap=settings.RAG_CHUNK_OVERLAP,
-                )
-                transformation_config = rag.TransformationConfig(
-                    chunking_config=chunk_config,
-                )
+            if path in self.files:
+                continue
+            name = os.path.basename(path)
+            for attempt in range(1, _UPLOAD_ATTEMPTS + 1):
+                try:
+                    rag_file = rag.upload_file(
+                        corpus_name=self.corpus_name,
+                        path=path,
+                        display_name=name,
+                        description=f"KB file: {name}",
+                        transformation_config=transformation_config,
+                    )
+                    self.files[path] = rag_file.name.rsplit("/", 1)[-1]
+                    logger.info("Archivo subido al corpus: %s", name)
+                    break
+                except Exception as e:
+                    logger.warning("Error subiendo %s (intento %d/%d): %s",
+                                   path, attempt, _UPLOAD_ATTEMPTS, e)
+                    if attempt < _UPLOAD_ATTEMPTS:
+                        time.sleep(2 ** attempt)
+            else:
+                failed.append(name)
 
-                rag.upload_file(
-                    corpus_name=self.corpus_name,
-                    path=path,
-                    display_name=os.path.basename(path),
-                    description=f"KB file: {os.path.basename(path)}",
-                    transformation_config=transformation_config,
-                )
-                count += 1
-                logger.info("Archivo subido al corpus: %s", os.path.basename(path))
-            except Exception as e:
-                logger.warning("Error subiendo %s: %s", path, e)
-
-        return count
+        return failed
 
     # ────────────────────────────────────────────────────────────────────
     # 3. RETRIEVAL — Recuperar contexto (Vertex AI RAG Engine)
@@ -250,7 +265,9 @@ class RAGEngine:
         Recupera los fragmentos más relevantes del corpus.
         Vertex AI se encarga de la búsqueda vectorial.
         """
-        if self.corpus_name is None:
+        # Sin archivos propios no se consulta: una lista de IDs vacía
+        # haría que Vertex AI busque en TODO el corpus.
+        if self.corpus_name is None or not self.files:
             return []
 
         k = top_k or settings.RAG_SIMILARITY_TOP_K
@@ -263,7 +280,10 @@ class RAGEngine:
 
             response = rag.retrieval_query(
                 rag_resources=[
-                    rag.RagResource(rag_corpus=self.corpus_name)
+                    rag.RagResource(
+                        rag_corpus=self.corpus_name,
+                        rag_file_ids=list(self.files.values()),
+                    )
                 ],
                 text=query,
                 rag_retrieval_config=retrieval_config,

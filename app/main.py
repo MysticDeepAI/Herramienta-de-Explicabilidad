@@ -22,6 +22,7 @@ from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.base import BaseHTTPMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel
 import asyncio
 
@@ -201,15 +202,24 @@ async def upload_files(
 
     
 
-        # Inicializar RAG si está disponible
-    if upload_type == "knowledge-base" and job["kb_files"] and HAS_RAG:
+    # Inicializar RAG si está disponible y configurado
+    if upload_type == "knowledge-base" and job["kb_files"] and HAS_RAG and settings.GCP_PROJECT_ID:
         try:
             if job["rag_engine"] is None:
                 job["rag_engine"] = RAGEngine()
-            n = job["rag_engine"].ingest(job["kb_files"])
-            logger.info("RAG: %d archivos indexados para job %s", n, jobId)
+            # En un hilo aparte: la subida (y sus reintentos) es bloqueante
+            failed = await run_in_threadpool(job["rag_engine"].ingest, job["kb_files"])
         except Exception as e:
             logger.warning("RAG no pudo inicializarse: %s", e)
+            failed = [os.path.basename(p) for p in job["kb_files"]]
+
+        if failed:
+            raise HTTPException(
+                status_code=502,
+                detail=f"No se pudo cargar en la base de conocimiento: {', '.join(failed)}. "
+                       "Intente nuevamente.",
+            )
+        logger.info("RAG: %d archivos indexados para job %s", len(job["rag_engine"].files), jobId)
 
     return {"jobId": jobId, "uploaded": saved}
 

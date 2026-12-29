@@ -87,6 +87,10 @@ export async function uploadDataset(files: File[]) {
     headers: authHeaders(),
     body: formData
   });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || "Error al subir el dataset");
+  }
   return await res.json();
 }
 
@@ -122,6 +126,7 @@ export async function getRandomInstance(): Promise<InstanceData> {
 
 // Mocks temporales
 export async function uploadKnowledgeBase(files: File[]) {
+  if (files.length === 0) return; // la base de conocimiento es opcional
   const jobId = localStorage.getItem("jobId");
   const formData = new FormData();
   files.forEach(f => formData.append("files", f));
@@ -131,6 +136,10 @@ export async function uploadKnowledgeBase(files: File[]) {
     headers: authHeaders(),
     body: formData
   });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || "Error al subir la base de conocimiento");
+  }
   return await res.json();
 }
 
@@ -144,6 +153,10 @@ export async function uploadModel(files: File[]) {
     headers: authHeaders(),
     body: formData
   });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || "Error al subir el modelo");
+  }
   return await res.json();
 }
 
