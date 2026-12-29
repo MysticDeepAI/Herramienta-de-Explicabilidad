@@ -394,6 +394,16 @@ class RAGEngine:
     # Cleanup
     # ────────────────────────────────────────────────────────────────────
 
+    def delete_files(self) -> List[str]:
+        """Elimina del corpus los archivos de esta sesión. Retorna los que fallaron."""
+        for path, file_id in list(self.files.items()):
+            try:
+                rag.delete_file(name=file_id, corpus_name=self.corpus_name)
+                del self.files[path]
+            except Exception as e:
+                logger.warning("Error eliminando %s del corpus: %s", os.path.basename(path), e)
+        return [os.path.basename(p) for p in self.files]
+
     def delete_corpus(self) -> None:
         """Elimina el corpus de Vertex AI (limpieza)."""
         if self.corpus_name:

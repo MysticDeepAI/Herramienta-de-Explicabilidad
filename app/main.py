@@ -8,6 +8,7 @@ Narrativas generadas con texto simple por ahora.
 
 import json
 import os
+import shutil
 import uuid
 import logging
 import gc
@@ -95,20 +96,35 @@ _JOB_MAX = int(os.getenv("JOB_MAX", "50"))
 _JOB_TTL = int(os.getenv("JOB_TTL_SECONDS", "7200"))
 
 
+def _destroy_job(jid: str) -> bool:
+    """Borra todo lo de una sesión. Devuelve False si algo no se pudo eliminar."""
+    job = JOB_STORE.pop(jid, None)
+    if job is None:
+        return True
+    clean = True
+    rag_engine = job.get("rag_engine")
+    if rag_engine and rag_engine.delete_files():
+        clean = False
+    folder = os.path.join(settings.UPLOAD_DIR, jid)
+    shutil.rmtree(folder, ignore_errors=True)
+    if os.path.exists(folder):
+        clean = False
+    logger.info("Sesión %s eliminada (completa: %s)", jid, clean)
+    return clean
+
+
 def _purge_expired_jobs() -> None:
     """Elimina jobs expirados y recorta si se supera el límite máximo."""
     now = datetime.utcnow().timestamp()
     expired = [jid for jid, j in JOB_STORE.items() if now - j.get("_created_at", now) > _JOB_TTL]
     for jid in expired:
-        JOB_STORE.pop(jid, None)
-        logger.info("Job expirado eliminado: %s", jid)
+        _destroy_job(jid)
 
     # Si aún supera el límite, eliminar los más antiguos
     if len(JOB_STORE) >= _JOB_MAX:
         sorted_jobs = sorted(JOB_STORE.items(), key=lambda x: x[1].get("_created_at", 0))
         for jid, _ in sorted_jobs[:len(JOB_STORE) - _JOB_MAX + 1]:
-            JOB_STORE.pop(jid, None)
-            logger.info("Job eliminado por límite de capacidad: %s", jid)
+            _destroy_job(jid)
 
 
 # ─── Manejador global de errores 500 ────────────────────────────────────
@@ -186,6 +202,14 @@ async def start_processing():
         "detected_classes": None,
     }
     return {"jobId": jid, "status": "ready"}
+
+
+@app.delete("/api/job/{job_id}")
+async def delete_job(job_id: str):
+    """Finaliza el análisis: borra archivos, documentos indexados y resultados."""
+    if not await run_in_threadpool(_destroy_job, job_id):
+        raise HTTPException(status_code=500, detail="No se pudo borrar toda la información de la sesión.")
+    return {"deleted": True}
 
 
 # ─── Uploads ────────────────────────────────────────────────────────────

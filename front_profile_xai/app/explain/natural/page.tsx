@@ -2,6 +2,7 @@
 
 import { useState, useEffect, Suspense } from "react"
 import { useRouter, useSearchParams } from "next/navigation"
+import { FinishAnalysisButton } from "@/components/finish-analysis-button"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
@@ -150,14 +151,7 @@ useEffect(() => {
                     )}
                     Generar reporte PDF
                   </Button>
-                  <Button
-                    className="ml-auto"
-                    onClick={() => {
-                      router.push("/")
-                    }}
-                  >
-                    Finalizar
-                  </Button>
+                  <FinishAnalysisButton className="ml-auto" />
                 </div>
               </Card>
             </div>

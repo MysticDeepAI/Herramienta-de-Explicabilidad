@@ -107,131 +107,132 @@ class _CloudBuildConverterBackend(ConverterBackend):
         storage_client = storage.Client()
         bucket = storage_client.bucket(self._gcs_bucket)
 
-        # 1. Subir archivos fuente a GCS
-        logger.info("CloudBuild: subiendo archivos a gs://%s ...", self._gcs_bucket)
-        bucket.blob(gcs_model).upload_from_filename(model_path)
-        bucket.blob(gcs_dataset).upload_from_filename(dataset_path)
+        try:
+            # 1. Subir archivos fuente a GCS
+            logger.info("CloudBuild: subiendo archivos a gs://%s ...", self._gcs_bucket)
+            bucket.blob(gcs_model).upload_from_filename(model_path)
+            bucket.blob(gcs_dataset).upload_from_filename(dataset_path)
 
-        # 1b. Empaquetar app/ (Dockerfile.sandbox + conver.py) como fuente del build.
-        # Cloud Build parte de un /workspace vacío: sin esto, el paso "docker build
-        # -f Dockerfile.sandbox ." no encontraría ni el Dockerfile ni conver.py.
-        app_dir = Path(__file__).resolve().parent
-        tar_buffer = io.BytesIO()
-        with tarfile.open(fileobj=tar_buffer, mode="w:gz") as tar:
-            tar.add(app_dir / "Dockerfile.sandbox", arcname="Dockerfile.sandbox")
-            tar.add(app_dir / "conver.py", arcname="conver.py")
-        tar_buffer.seek(0)
-        bucket.blob(gcs_source).upload_from_file(tar_buffer, content_type="application/gzip")
+            # 1b. Empaquetar app/ (Dockerfile.sandbox + conver.py) como fuente del build.
+            # Cloud Build parte de un /workspace vacío: sin esto, el paso "docker build
+            # -f Dockerfile.sandbox ." no encontraría ni el Dockerfile ni conver.py.
+            app_dir = Path(__file__).resolve().parent
+            tar_buffer = io.BytesIO()
+            with tarfile.open(fileobj=tar_buffer, mode="w:gz") as tar:
+                tar.add(app_dir / "Dockerfile.sandbox", arcname="Dockerfile.sandbox")
+                tar.add(app_dir / "conver.py", arcname="conver.py")
+            tar_buffer.seek(0)
+            bucket.blob(gcs_source).upload_from_file(tar_buffer, content_type="application/gzip")
 
-        # 2. Detectar versiones del modelo (mismo código que el orquestador local)
-        info = detect_model_info(model_path)
-        framework = info["framework"]
-        sklearn_version = info["sklearn_version"] or ""
-        lgb_version_spec = info["lgb_version_spec"] or ""
+            # 2. Detectar versiones del modelo (mismo código que el orquestador local)
+            info = detect_model_info(model_path)
+            framework = info["framework"]
+            sklearn_version = info["sklearn_version"] or ""
+            lgb_version_spec = info["lgb_version_spec"] or ""
 
-        sk_tag = f"sk{sklearn_version}" if sklearn_version else "skX"
-        lgb_tag = (
-            f"_lgb{lgb_version_spec.split(',')[0].replace('>=', '').replace('.0.0', '')}"
-            if lgb_version_spec else ""
-        )
-        image_name = f"gcr.io/{self._project_id}/sandbox_conversor:{sk_tag}{lgb_tag}"
+            sk_tag = f"sk{sklearn_version}" if sklearn_version else "skX"
+            lgb_tag = (
+                f"_lgb{lgb_version_spec.split(',')[0].replace('>=', '').replace('.0.0', '')}"
+                if lgb_version_spec else ""
+            )
+            image_name = f"gcr.io/{self._project_id}/sandbox_conversor:{sk_tag}{lgb_tag}"
 
-        # 3. Definir el job de Cloud Build
-        # Replica exactamente los pasos que hace docker-compose localmente:
-        #   Paso A: docker build del sandbox con las versiones correctas
-        #   Paso B: docker run de la conversión dentro del sandbox
-        #   Paso C: gsutil cp del .onnx resultante a GCS
-        build = cloudbuild_v1.Build(
-            timeout={"seconds": 600},
-            source=cloudbuild_v1.Source(
-                storage_source=cloudbuild_v1.StorageSource(
-                    bucket=self._gcs_bucket, object_=gcs_source,
-                )
-            ),
-            steps=[
-                # Descargar archivos desde GCS al workspace de Cloud Build
-                cloudbuild_v1.BuildStep(
-                    name="gcr.io/cloud-builders/gsutil",
-                    args=["-m", "cp",
-                          f"gs://{self._gcs_bucket}/{gcs_model}",
-                          f"/workspace/model{model_suffix}"],
+            # 3. Definir el job de Cloud Build
+            # Replica exactamente los pasos que hace docker-compose localmente:
+            #   Paso A: docker build del sandbox con las versiones correctas
+            #   Paso B: docker run de la conversión dentro del sandbox
+            #   Paso C: gsutil cp del .onnx resultante a GCS
+            build = cloudbuild_v1.Build(
+                timeout={"seconds": 600},
+                source=cloudbuild_v1.Source(
+                    storage_source=cloudbuild_v1.StorageSource(
+                        bucket=self._gcs_bucket, object_=gcs_source,
+                    )
                 ),
-                cloudbuild_v1.BuildStep(
-                    name="gcr.io/cloud-builders/gsutil",
-                    args=["-m", "cp",
-                          f"gs://{self._gcs_bucket}/{gcs_dataset}",
-                          "/workspace/dataset.csv"],
-                ),
-                # Construir imagen sandbox con las versiones exactas del modelo
-                cloudbuild_v1.BuildStep(
-                    name="gcr.io/cloud-builders/docker",
-                    args=[
-                        "build",
-                        "--build-arg", f"FRAMEWORK={framework}",
-                        "--build-arg", f"SKLEARN_VERSION={sklearn_version}",
-                        "--build-arg", f"LGB_VERSION_SPEC={lgb_version_spec}",
-                        "-t", image_name,
-                        "-f", "Dockerfile.sandbox",
-                        ".",
-                    ],
-                ),
-                # Ejecutar la conversión dentro del sandbox
-                cloudbuild_v1.BuildStep(
-                    name=image_name,
-                    args=[
-                        f"/workspace/model{model_suffix}",
-                        "/workspace/model_agnostico.onnx",
-                        "/workspace/dataset.csv",
-                    ],
-                ),
-                # Subir el .onnx resultante a GCS
-                cloudbuild_v1.BuildStep(
-                    name="gcr.io/cloud-builders/gsutil",
-                    args=["cp",
-                          "/workspace/model_agnostico.onnx",
-                          f"gs://{self._gcs_bucket}/{gcs_onnx}"],
-                ),
-                # Subir metadata.json (clases detectadas) a GCS — sin este paso,
-                # el backend nunca se entera de las clases del modelo convertido.
-                cloudbuild_v1.BuildStep(
-                    name="gcr.io/cloud-builders/gsutil",
-                    args=["cp",
-                          "/workspace/model_agnostico.metadata.json",
-                          f"gs://{self._gcs_bucket}/{gcs_metadata}"],
-                ),
-            ],
-            # Cachear la imagen del sandbox en GCR para builds futuras más rápidas
-            images=[image_name],
-        )
-
-        # 4. Enviar job y esperar resultado
-        logger.info("CloudBuild: enviando job de conversión (framework=%s)...", framework)
-        cb_client = cloudbuild_v1.CloudBuildClient()
-        operation = cb_client.create_build(project_id=self._project_id, build=build)
-        result = operation.result(timeout=600)
-
-        if result.status.name != "SUCCESS":
-            raise RuntimeError(
-                f"Cloud Build terminó con estado: {result.status.name}. "
-                f"Log: https://console.cloud.google.com/cloud-build/builds/{result.id}"
+                steps=[
+                    # Descargar archivos desde GCS al workspace de Cloud Build
+                    cloudbuild_v1.BuildStep(
+                        name="gcr.io/cloud-builders/gsutil",
+                        args=["-m", "cp",
+                              f"gs://{self._gcs_bucket}/{gcs_model}",
+                              f"/workspace/model{model_suffix}"],
+                    ),
+                    cloudbuild_v1.BuildStep(
+                        name="gcr.io/cloud-builders/gsutil",
+                        args=["-m", "cp",
+                              f"gs://{self._gcs_bucket}/{gcs_dataset}",
+                              "/workspace/dataset.csv"],
+                    ),
+                    # Construir imagen sandbox con las versiones exactas del modelo
+                    cloudbuild_v1.BuildStep(
+                        name="gcr.io/cloud-builders/docker",
+                        args=[
+                            "build",
+                            "--build-arg", f"FRAMEWORK={framework}",
+                            "--build-arg", f"SKLEARN_VERSION={sklearn_version}",
+                            "--build-arg", f"LGB_VERSION_SPEC={lgb_version_spec}",
+                            "-t", image_name,
+                            "-f", "Dockerfile.sandbox",
+                            ".",
+                        ],
+                    ),
+                    # Ejecutar la conversión dentro del sandbox
+                    cloudbuild_v1.BuildStep(
+                        name=image_name,
+                        args=[
+                            f"/workspace/model{model_suffix}",
+                            "/workspace/model_agnostico.onnx",
+                            "/workspace/dataset.csv",
+                        ],
+                    ),
+                    # Subir el .onnx resultante a GCS
+                    cloudbuild_v1.BuildStep(
+                        name="gcr.io/cloud-builders/gsutil",
+                        args=["cp",
+                              "/workspace/model_agnostico.onnx",
+                              f"gs://{self._gcs_bucket}/{gcs_onnx}"],
+                    ),
+                    # Subir metadata.json (clases detectadas) a GCS — sin este paso,
+                    # el backend nunca se entera de las clases del modelo convertido.
+                    cloudbuild_v1.BuildStep(
+                        name="gcr.io/cloud-builders/gsutil",
+                        args=["cp",
+                              "/workspace/model_agnostico.metadata.json",
+                              f"gs://{self._gcs_bucket}/{gcs_metadata}"],
+                    ),
+                ],
+                # Cachear la imagen del sandbox en GCR para builds futuras más rápidas
+                images=[image_name],
             )
 
-        # 5. Descargar .onnx + metadata.json al filesystem local del backend
-        logger.info("CloudBuild: descargando .onnx y metadata desde GCS...")
-        bucket.blob(gcs_onnx).download_to_filename(onnx_path)
-        metadata_path = os.path.splitext(onnx_path)[0] + ".metadata.json"
-        metadata_blob = bucket.blob(gcs_metadata)
-        if metadata_blob.exists():
-            metadata_blob.download_to_filename(metadata_path)
-        else:
-            logger.warning("CloudBuild: no se encontró metadata.json en GCS (%s)", gcs_metadata)
+            # 4. Enviar job y esperar resultado
+            logger.info("CloudBuild: enviando job de conversión (framework=%s)...", framework)
+            cb_client = cloudbuild_v1.CloudBuildClient()
+            operation = cb_client.create_build(project_id=self._project_id, build=build)
+            result = operation.result(timeout=600)
 
-        # Limpiar archivos temporales de GCS
-        for blob_name in [gcs_model, gcs_dataset, gcs_onnx, gcs_metadata, gcs_source]:
-            try:
-                bucket.blob(blob_name).delete()
-            except Exception:
-                pass
+            if result.status.name != "SUCCESS":
+                raise RuntimeError(
+                    f"Cloud Build terminó con estado: {result.status.name}. "
+                    f"Log: https://console.cloud.google.com/cloud-build/builds/{result.id}"
+                )
+
+            # 5. Descargar .onnx + metadata.json al filesystem local del backend
+            logger.info("CloudBuild: descargando .onnx y metadata desde GCS...")
+            bucket.blob(gcs_onnx).download_to_filename(onnx_path)
+            metadata_path = os.path.splitext(onnx_path)[0] + ".metadata.json"
+            metadata_blob = bucket.blob(gcs_metadata)
+            if metadata_blob.exists():
+                metadata_blob.download_to_filename(metadata_path)
+            else:
+                logger.warning("CloudBuild: no se encontró metadata.json en GCS (%s)", gcs_metadata)
+        finally:
+            # Limpiar archivos temporales de GCS, también si la conversión falla
+            for blob_name in [gcs_model, gcs_dataset, gcs_onnx, gcs_metadata, gcs_source]:
+                try:
+                    bucket.blob(blob_name).delete()
+                except Exception:
+                    pass
 
         logger.info("CloudBuild: conversión completada → %s", onnx_path)
         return onnx_path

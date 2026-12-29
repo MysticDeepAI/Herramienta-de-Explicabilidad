@@ -155,6 +155,17 @@ def batch_and_isolation_tests():
     s, pdf = call("POST", "/api/report/explanation", {"profile": "non-expert", "explanation": "Prueba con tildes: decisión ➔ ≤", "chat_history": [], "usuario": "piloto", "instances": [rows("reg_lineal")[0]]}, raw=True)
     check("reporte PDF", s == 200 and pdf[:4] == b"%PDF", (s, pdf[:200]))
 
+def finish_test():
+    job, _ = start("bin_logistica"); explain(job, rows("bin_logistica")[0])
+    s, r = call("DELETE", f"/api/job/{job}", token="")
+    check("finalizar sin sesión -> 401", s == 401, s)
+    s, r = call("DELETE", f"/api/job/{job}")
+    check("finalizar análisis borra la sesión", s == 200 and r.get("deleted"), (s, r))
+    check("tras finalizar, la sesión ya no existe", explain(job, rows("bin_logistica")[0])[0] == 404)
+    check("finalizar dos veces no falla", call("DELETE", f"/api/job/{job}")[0] == 200)
+    left = os.popen(f"docker compose exec -T backend ls /shared_uploads/{job} 2>&1").read()
+    check("no quedan archivos en el servidor", "No such file" in left, left)
+
 def error_tests():
     check("job inexistente -> 404", explain("job_noexiste", {"a": 1})[0] == 404)
     job = call("POST", "/api/processing/start")[1]["jobId"]
@@ -170,7 +181,7 @@ def error_tests():
 auth_tests()
 for fn in [lambda: model_tests("reg_lineal", "regression"), lambda: model_tests("reg_bosque", "regression"),
            lambda: model_tests("bin_logistica", "classification", 2), lambda: model_tests("multi_bosque", "classification", 3),
-           lambda: model_tests("bin_categorica", "classification", 2), cache_metrics_test, wide_test, batch_and_isolation_tests, error_tests]:
+           lambda: model_tests("bin_categorica", "classification", 2), cache_metrics_test, wide_test, batch_and_isolation_tests, finish_test, error_tests]:
     try: fn()
     except Exception as e: check("excepción en el escenario", False, repr(e))
 print(f"\n{sum(RESULTS)}/{len(RESULTS)} pruebas OK")

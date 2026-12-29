@@ -4,6 +4,7 @@ import React, { useState, useEffect, useRef, Suspense } from "react"
 import Link from "next/link"
 import { useRouter, useSearchParams } from "next/navigation"
 import { Button } from "@/components/ui/button"
+import { FinishAnalysisButton } from "@/components/finish-analysis-button"
 import { Navbar } from "@/components/navbar"
 import { ChatPanel } from "@/components/chat-panel"
 import {
@@ -463,6 +464,7 @@ function BatchExplainContent() {
                 Volver a instancias
               </Link>
             </Button>
+            <FinishAnalysisButton className="ml-auto" />
           </div>
 
         </div>

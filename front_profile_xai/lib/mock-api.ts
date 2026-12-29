@@ -40,6 +40,24 @@ export async function sessionIsValid(): Promise<boolean> {
   }
 }
 
+// Borra la sesión en el servidor y todo lo guardado en el navegador.
+// Devuelve false si el servidor no pudo confirmar el borrado.
+export async function finishAnalysis(): Promise<boolean> {
+  const jobId = localStorage.getItem("jobId")
+  let deleted = true
+  if (jobId) {
+    try {
+      const res = await fetch(`${API_BASE_URL}/job/${jobId}`, { method: "DELETE", headers: authHeaders() })
+      deleted = res.ok
+    } catch {
+      deleted = false
+    }
+  }
+  localStorage.clear()
+  sessionStorage.clear()
+  return deleted
+}
+
 export async function downloadExplanationReport(payload: {
   profile: string
   explanation: string
