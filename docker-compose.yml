@@ -26,6 +26,9 @@ services:
       # API_KEY vacía en local → autenticación desactivada (desarrollo)
       # En producción: API_KEY=<secreto generado con openssl rand -hex 32>
       - API_KEY=
+      # Usuario temporal: vacío = sin inicio de sesión
+      - APP_USER=${APP_USER:-}
+      - APP_PASSWORD=${APP_PASSWORD:-}
       - JOB_MAX=50
       - JOB_TTL_SECONDS=7200
       # Backend local delega conversión al microservicio converter
@@ -60,14 +63,13 @@ services:
 
   # ── Frontend Next.js ────────────────────────────────────────────────────────
   frontend:
-    build: ./front_profile_xai
+    build:
+      context: ./front_profile_xai
+      args:
+        # Next.js incrusta las NEXT_PUBLIC_* al compilar
+        - NEXT_PUBLIC_API_URL=http://localhost:8000
     ports:
       - "3000:3000"
-    volumes:
-      - ./front_profile_xai:/app
-      - /app/node_modules
-    environment:
-      - NEXT_PUBLIC_API_URL=http://localhost:8000
     networks:
       - internal
 

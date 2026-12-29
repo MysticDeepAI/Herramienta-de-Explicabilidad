@@ -4,10 +4,39 @@ const API_BASE_URL = `${process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:800
 // backend no exige autenticación por defecto.
 function authHeaders(extra: Record<string, string> = {}): Record<string, string> {
   const apiKey = process.env.NEXT_PUBLIC_API_KEY
+  const token = typeof window === "undefined" ? null : localStorage.getItem("authToken")
   return {
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
     ...extra,
     "ngrok-skip-browser-warning": "true",
     ...(apiKey ? { "X-API-Key": apiKey } : {}),
+  }
+}
+
+export async function authRequired(): Promise<boolean> {
+  const res = await fetch(`${API_BASE_URL}/auth/status`, { headers: authHeaders() })
+  if (!res.ok) throw new Error("No se pudo contactar al servidor")
+  return (await res.json()).required
+}
+
+export async function login(username: string, password: string): Promise<void> {
+  const res = await fetch(`${API_BASE_URL}/auth/login`, {
+    method: "POST",
+    headers: authHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ username, password }),
+  })
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) throw new Error(data.detail || "No se pudo iniciar sesión")
+  localStorage.setItem("authToken", data.token)
+}
+
+// Ante un fallo de red no expulsa al usuario: el backend igual rechaza sin token.
+export async function sessionIsValid(): Promise<boolean> {
+  try {
+    const res = await fetch(`${API_BASE_URL}/auth/check`, { headers: authHeaders() })
+    return res.status !== 401
+  } catch {
+    return true
   }
 }
 

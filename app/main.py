@@ -23,6 +23,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.base import BaseHTTPMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.concurrency import run_in_threadpool
+from app import auth
 from pydantic import BaseModel
 import asyncio
 
@@ -60,17 +61,21 @@ app = FastAPI(
 # ── Middleware de API Key ────────────────────────────────────────────────
 # Rutas públicas que NO requieren autenticación (health check y OPTIONS)
 _PUBLIC_PATHS = {"/", "/docs", "/openapi.json", "/redoc"}
+_LOGIN_PATHS = {"/api/auth/status", "/api/auth/login"}
 
 class _APIKeyMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
-        if not settings.API_KEY:
-            # Sin API_KEY configurada → modo desarrollo, sin restricción
+        path = request.url.path
+        if request.method == "OPTIONS" or path in _PUBLIC_PATHS:
             return await call_next(request)
-        if request.method == "OPTIONS" or request.url.path in _PUBLIC_PATHS:
-            return await call_next(request)
-        key = request.headers.get("X-API-Key", "")
-        if key != settings.API_KEY:
+        # Sin API_KEY configurada → modo desarrollo, sin esta restricción
+        if settings.API_KEY and request.headers.get("X-API-Key", "") != settings.API_KEY:
             return JSONResponse(status_code=401, content={"detail": "API Key inválida o ausente."})
+        # La API_KEY viaja en el JavaScript del frontend: el acceso real lo da el token.
+        if auth.enabled() and path not in _LOGIN_PATHS:
+            token = request.headers.get("Authorization", "").removeprefix("Bearer ")
+            if not auth.valid_token(token):
+                return JSONResponse(status_code=401, content={"detail": "Sesión inválida o vencida. Inicie sesión nuevamente."})
         return await call_next(request)
 
 app.add_middleware(_APIKeyMiddleware)
@@ -135,6 +140,32 @@ async def health():
 
 
 # ─── Procesamiento ──────────────────────────────────────────────────────
+
+# ─── Acceso ─────────────────────────────────────────────────────────────
+
+@app.get("/api/auth/status")
+async def auth_status():
+    return {"required": auth.enabled()}
+
+
+@app.get("/api/auth/check")
+async def auth_check():
+    return {"ok": True}
+
+
+@app.post("/api/auth/login")
+async def auth_login(request: Request, payload: Dict[str, str]):
+    if not auth.enabled():
+        return {"token": ""}
+    # Cloud Run agrega la IP real al final de X-Forwarded-For
+    forwarded = request.headers.get("X-Forwarded-For", "")
+    client = forwarded.split(",")[-1].strip() or (request.client.host if request.client else "?")
+    if auth.too_many_failures(client):
+        raise HTTPException(status_code=429, detail="Demasiados intentos. Espere unos minutos.")
+    if not auth.check_credentials(client, payload.get("username", ""), payload.get("password", "")):
+        raise HTTPException(status_code=401, detail="Usuario o contraseña incorrectos.")
+    return {"token": auth.issue_token()}
+
 
 @app.post("/api/processing/start")
 async def start_processing():
@@ -413,7 +444,8 @@ async def explain(payload: dict):
 
     try:
         # Verificamos si los datos del paciente/instancia son idénticos a los de la última petición
-        if job.get("last_instance") == instance_dict and job.get("last_result") is not None:
+        cached = job.get("last_result") if job.get("last_instance") == instance_dict else None
+        if cached is not None and (not evaluate_metrics or cached.get("metrics")):
             logger.info("Instancia repetida detectada. Reciclando cálculos XAI en caché...")
             result = job["last_result"]
             
@@ -941,9 +973,16 @@ async def submit_feedback(payload: FeedbackRequest):
             tmp_path.unlink(missing_ok=True)
 
 
+def _deny_shared_user() -> None:
+    # Con el usuario compartido del piloto, nadie debe leer el feedback de otros.
+    if auth.enabled():
+        raise HTTPException(status_code=403, detail="No disponible. Consulte los reportes en el bucket.")
+
+
 @app.get("/api/feedback")
 async def list_feedbacks():
     """Lista los archivos de feedback (GCS en producción, disco en local)."""
+    _deny_shared_user()
     if settings.GCS_BUCKET:
         from google.cloud import storage as gcs
         blobs = gcs.Client().list_blobs(settings.GCS_BUCKET, prefix="feedback/")
@@ -960,6 +999,7 @@ async def list_feedbacks():
 @app.get("/api/feedback/{filename}")
 async def download_feedback(filename: str):
     """Descarga un PDF de feedback (GCS en producción, disco en local)."""
+    _deny_shared_user()
     # C3: rechazar separadores de ruta antes de construir cualquier path
     if "/" in filename or "\\" in filename or ".." in filename:
         raise HTTPException(status_code=400, detail="Nombre de archivo inválido.")

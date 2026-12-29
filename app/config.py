@@ -55,6 +55,10 @@ class Settings:
     # Si está vacío, la autenticación queda desactivada (desarrollo local).
     # En producción DEBE setearse: API_KEY=<secreto-largo-aleatorio>
     API_KEY: str = os.getenv("API_KEY", "")
+    # Usuario temporal del piloto. Sin APP_PASSWORD no se pide inicio de sesión.
+    APP_USER: str = os.getenv("APP_USER") or "piloto"
+    APP_PASSWORD: str = os.getenv("APP_PASSWORD", "")
+    SESSION_HOURS: int = int(os.getenv("SESSION_HOURS", "8"))
 
     # ── XAI ─────────────────────────────────────────────────────────────
     SHAP_BACKGROUND_SIZE: int = int(os.getenv("SHAP_BACKGROUND_SIZE", "50"))

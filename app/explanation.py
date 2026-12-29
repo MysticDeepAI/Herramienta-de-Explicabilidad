@@ -131,8 +131,10 @@ class ExplanationEngine:
         self.shap_explainer = shap.KernelExplainer(
             model=self._lime_predict_fn,
             data=bg,
-            link="identity" if self.is_regression else "logit",
-            nsamples=15,
+            # "logit" diverge cuando el modelo entrega probabilidades 0 o 1 (SHAP
+            # desaparecía o daba valores sin sentido). En "identity" las
+            # contribuciones son puntos de probabilidad y suman pred - base.
+            link="identity",
         )
 
     # ────────────────────────────────────────────────────────────────────

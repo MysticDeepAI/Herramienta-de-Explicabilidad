@@ -29,8 +29,8 @@ steps:
       - --cpu=2
       - --timeout=300
       - --min-instances=0
-      - --set-env-vars=GCP_PROJECT_ID=$PROJECT_ID,GCP_LOCATION=us-west1,GEMINI_MODEL=gemini-2.5-flash,CONVERTER_BACKEND=cloudbuild,GCS_BUCKET=$PROJECT_ID-explicabilidad-xai,CORS_ORIGINS=https://explicabilidad-frontend-92911726008.us-central1.run.app
-      - --set-secrets=API_KEY=explicabilidad-api-key:latest,GEMINI_API_KEY=explicabilidad-gemini-api-key:latest
+      - --set-env-vars=GCP_PROJECT_ID=$PROJECT_ID,GCP_LOCATION=us-west1,GEMINI_MODEL=gemini-2.5-flash,APP_USER=piloto,CONVERTER_BACKEND=cloudbuild,GCS_BUCKET=$PROJECT_ID-explicabilidad-xai,CORS_ORIGINS=https://explicabilidad-frontend-92911726008.us-central1.run.app
+      - --set-secrets=API_KEY=explicabilidad-api-key:latest,GEMINI_API_KEY=explicabilidad-gemini-api-key:latest,APP_PASSWORD=explicabilidad-app-password:latest
       - --quiet
 images:
   - us-central1-docker.pkg.dev/$PROJECT_ID/cloud-run-source-deploy/explicabilidad-api:$BUILD_ID

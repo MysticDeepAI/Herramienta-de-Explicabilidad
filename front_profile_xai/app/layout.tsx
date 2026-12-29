@@ -3,6 +3,7 @@ import type { Metadata } from "next"
 import { Geist, Geist_Mono } from "next/font/google"
 import { Analytics } from "@vercel/analytics/next"
 import { FeedbackPanel } from "@/components/feedback-panel"
+import { AuthGuard } from "@/components/auth-guard"
 import "./globals.css"
 
 const _geist = Geist({ subsets: ["latin"] })
@@ -43,6 +44,7 @@ export default function RootLayout({
         className="font-sans antialiased"
         style={{ background: "#FAF8F5", color: "#141414", minHeight: "100vh" }}
       >
+        <AuthGuard />
         {children}
         <FeedbackPanel />
         <Analytics />
