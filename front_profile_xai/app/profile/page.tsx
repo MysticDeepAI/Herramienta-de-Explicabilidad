@@ -1,6 +1,6 @@
 "use client"
 
-import { useState, useEffect } from "react"
+import { useState, useEffect, Suspense } from "react"
 import Link from "next/link"
 import { useRouter, useSearchParams } from "next/navigation"
 import { Button } from "@/components/ui/button"
@@ -37,7 +37,16 @@ const ALL_PROFILES = [
   },
 ]
 
+// useSearchParams() exige un límite de Suspense para el pre-renderizado del build.
 export default function ProfilePage() {
+  return (
+    <Suspense fallback={null}>
+      <ProfileContent />
+    </Suspense>
+  )
+}
+
+function ProfileContent() {
   const router = useRouter()
   const searchParams = useSearchParams()
   const isBatch = searchParams.get("batch") === "true"

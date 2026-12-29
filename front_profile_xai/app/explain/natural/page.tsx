@@ -1,6 +1,6 @@
 "use client"
 
-import { useState, useEffect } from "react"
+import { useState, useEffect, Suspense } from "react"
 import { useRouter, useSearchParams } from "next/navigation"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
@@ -10,7 +10,22 @@ import { ChatPanel } from "@/components/chat-panel"
 import { generateExplanation, chatRag, downloadExplanationReport, type ChatMessage, type UserProfile } from "@/lib/mock-api"
 import { Loader2, FileDown } from "lucide-react"
 
+// useSearchParams() exige un límite de Suspense para el pre-renderizado del build.
 export default function NaturalExplanationPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="flex min-h-screen items-center justify-center">
+          <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
+        </div>
+      }
+    >
+      <NaturalExplanationContent />
+    </Suspense>
+  )
+}
+
+function NaturalExplanationContent() {
   const router = useRouter()
   const searchParams = useSearchParams()
   const profile = searchParams.get("profile") as UserProfile

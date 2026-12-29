@@ -1,6 +1,6 @@
 "use client"
 
-import React, { useState, useEffect, useRef } from "react"
+import React, { useState, useEffect, useRef, Suspense } from "react"
 import Link from "next/link"
 import { useRouter, useSearchParams } from "next/navigation"
 import { Button } from "@/components/ui/button"
@@ -31,7 +31,23 @@ const PROFILE_LABELS: Record<string, string> = {
   "non-expert":     "Usuario General",
 }
 
+// useSearchParams() exige un límite de Suspense para que Next.js pueda
+// pre-renderizar la página en el build (si no, el build falla en /explain/batch).
 export default function BatchExplainPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="flex min-h-screen items-center justify-center">
+          <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
+        </div>
+      }
+    >
+      <BatchExplainContent />
+    </Suspense>
+  )
+}
+
+function BatchExplainContent() {
   const router = useRouter()
   const searchParams = useSearchParams()
   const profile = (searchParams.get("profile") ?? "non-expert") as UserProfile
