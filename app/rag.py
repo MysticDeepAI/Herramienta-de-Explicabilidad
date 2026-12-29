@@ -240,7 +240,9 @@ class RAGEngine:
                         corpus_name=self.corpus_name,
                         path=path,
                         display_name=name,
-                        description=f"KB file: {name}",
+                        # La API no expone la fecha de creación: la guardamos
+                        # aquí para poder borrar documentos huérfanos.
+                        description=f"KB file: {name} | uploaded={int(time.time())}",
                         transformation_config=transformation_config,
                     )
                     self.files[path] = rag_file.name.rsplit("/", 1)[-1]
@@ -403,6 +405,31 @@ class RAGEngine:
             except Exception as e:
                 logger.warning("Error eliminando %s del corpus: %s", os.path.basename(path), e)
         return [os.path.basename(p) for p in self.files]
+
+    def sweep_files(self, keep_ids: set, max_age: int) -> int:
+        """
+        Borra del corpus los documentos de sesiones antiguas. Los que no traen
+        fecha son anteriores a este mecanismo: solo se borran con CLEANUP_UNDATED_DOCS.
+        No crea el corpus si no existe.
+        """
+        corpus = next((c for c in rag.list_corpora()
+                       if c.display_name == settings.RAG_CORPUS_DISPLAY_NAME), None)
+        if corpus is None:
+            return 0
+        removed = 0
+        for f in list(rag.list_files(corpus_name=corpus.name)):
+            description = f.description or ""
+            if not description.startswith("KB file:") or f.name.rsplit("/", 1)[-1] in keep_ids:
+                continue
+            stamp = description.rpartition("uploaded=")[2]
+            if not stamp.isdigit():
+                if not settings.CLEANUP_UNDATED_DOCS:
+                    continue
+            elif time.time() - int(stamp) <= max_age:
+                continue
+            rag.delete_file(name=f.name)
+            removed += 1
+        return removed
 
     def delete_corpus(self) -> None:
         """Elimina el corpus de Vertex AI (limpieza)."""

@@ -58,6 +58,11 @@ class Settings:
     # Usuario temporal del piloto. Sin APP_PASSWORD no se pide inicio de sesión.
     APP_USER: str = os.getenv("APP_USER") or "piloto"
     APP_PASSWORD: str = os.getenv("APP_PASSWORD", "")
+    # Lo que no pertenece a una sesión activa se borra pasado este tiempo
+    ORPHAN_TTL_SECONDS: int = int(os.getenv("ORPHAN_TTL_SECONDS", "14400"))
+    CLEANUP_INTERVAL_SECONDS: int = int(os.getenv("CLEANUP_INTERVAL_SECONDS", "900"))
+    # Documentos del RAG sin fecha (anteriores a la limpieza): solo se borran si se pide
+    CLEANUP_UNDATED_DOCS: bool = os.getenv("CLEANUP_UNDATED_DOCS", "false").lower() == "true"
     SESSION_HOURS: int = int(os.getenv("SESSION_HOURS", "8"))
 
     # ── XAI ─────────────────────────────────────────────────────────────

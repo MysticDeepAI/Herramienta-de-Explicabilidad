@@ -7,6 +7,7 @@ Narrativas generadas con texto simple por ahora.
 """
 
 import json
+import time
 import os
 import shutil
 import uuid
@@ -24,7 +25,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.base import BaseHTTPMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.concurrency import run_in_threadpool
-from app import auth
+from app import auth, cleanup
 from pydantic import BaseModel
 import asyncio
 
@@ -61,7 +62,9 @@ app = FastAPI(
 
 # ── Middleware de API Key ────────────────────────────────────────────────
 # Rutas públicas que NO requieren autenticación (health check y OPTIONS)
-_PUBLIC_PATHS = {"/", "/docs", "/openapi.json", "/redoc"}
+# /api/maintenance/cleanup es público para Cloud Scheduler: solo borra lo vencido
+# y se ejecuta como máximo una vez cada 5 minutos.
+_PUBLIC_PATHS = {"/", "/docs", "/openapi.json", "/redoc", "/api/maintenance/cleanup"}
 _LOGIN_PATHS = {"/api/auth/status", "/api/auth/login"}
 
 class _APIKeyMiddleware(BaseHTTPMiddleware):
@@ -116,7 +119,8 @@ def _destroy_job(jid: str) -> bool:
 def _purge_expired_jobs() -> None:
     """Elimina jobs expirados y recorta si se supera el límite máximo."""
     now = datetime.utcnow().timestamp()
-    expired = [jid for jid, j in JOB_STORE.items() if now - j.get("_created_at", now) > _JOB_TTL]
+    expired = [jid for jid, j in list(JOB_STORE.items())
+               if now - j.get("_last_seen", j.get("_created_at", now)) > _JOB_TTL]
     for jid in expired:
         _destroy_job(jid)
 
@@ -140,6 +144,7 @@ async def _unhandled_exception_handler(request: Request, exc: Exception) -> JSON
 def _get_job(job_id: str) -> Dict[str, Any]:
     if job_id not in JOB_STORE:
         raise HTTPException(status_code=404, detail="Job ID no encontrado.")
+    JOB_STORE[job_id]["_last_seen"] = datetime.utcnow().timestamp()
     return JOB_STORE[job_id]
 
 
@@ -156,6 +161,43 @@ async def health():
 
 
 # ─── Procesamiento ──────────────────────────────────────────────────────
+
+# ─── Limpieza ───────────────────────────────────────────────────────────
+
+_CLEANUP_MIN_GAP = 300
+_last_cleanup = 0.0
+
+
+def _run_cleanup() -> dict:
+    """Expira las sesiones inactivas y barre lo que haya quedado huérfano."""
+    _purge_expired_jobs()
+    jobs = list(JOB_STORE.items())
+    files = {fid for _, j in jobs if j.get("rag_engine") for fid in list(j["rag_engine"].files.values())}
+    return cleanup.sweep_all([jid for jid, _ in jobs], files, settings.ORPHAN_TTL_SECONDS)
+
+
+async def _cleanup_loop() -> None:
+    while True:
+        try:
+            await run_in_threadpool(_run_cleanup)
+        except Exception as e:
+            logger.warning("Limpieza periódica falló: %s", e)
+        await asyncio.sleep(settings.CLEANUP_INTERVAL_SECONDS)
+
+
+@app.on_event("startup")
+async def start_cleanup_loop():
+    app.state.cleanup_task = asyncio.create_task(_cleanup_loop())
+
+
+@app.post("/api/maintenance/cleanup")
+async def maintenance_cleanup():
+    global _last_cleanup
+    if time.time() - _last_cleanup < _CLEANUP_MIN_GAP:
+        return {"skipped": True}
+    _last_cleanup = time.time()
+    return await run_in_threadpool(_run_cleanup)
+
 
 # ─── Acceso ─────────────────────────────────────────────────────────────
 
